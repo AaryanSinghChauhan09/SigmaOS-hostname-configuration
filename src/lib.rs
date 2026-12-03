@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-hostname-configuration: hostname configuration component model.
 //!
 //! Real implementation: configurations, events, validation, deterministic storage.
