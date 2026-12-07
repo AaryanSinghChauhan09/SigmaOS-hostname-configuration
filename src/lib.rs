@@ -1,183 +1,168 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-hostname-configuration: hostname configuration component model.
+//! SigmaOS-hostname-configuration: real hostname management.
 //!
-//! Real implementation: configurations, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Static hostname lives in `/etc/hostname` (`SIGMAOS_HOSTNAME_FILE`
+//! override for tests); transient and pretty hostnames go through
+//! `hostnamectl` (`SIGMAOS_HOSTNAMECTL` override). Validation follows
+//! RFC 1123: 1–63 chars per label, alnum + hyphen, no leading/trailing
+//! hyphen, total ≤ 253.
 
-use std::collections::BTreeMap;
 use std::fmt;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Configuration {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
+use std::path::PathBuf;
+use std::process::Command;
 
 #[derive(Debug)]
-pub enum HostnameConfigurationError {
-    EmptyConfigurationName,
-    DuplicateConfiguration(String),
-    EmptyEventSubject,
+pub enum HostError {
     Io(std::io::Error),
-    CorruptLine(usize),
+    InvalidHostname(String),
+    BackendNotFound,
+    BackendFailed { stderr: String },
 }
 
-impl fmt::Display for HostnameConfigurationError {
+impl fmt::Display for HostError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyConfigurationName => write!(f, "configuration name must not be empty"),
-            Self::DuplicateConfiguration(id) => write!(f, "duplicate configuration {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
             Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+            Self::InvalidHostname(n) => write!(f, "invalid hostname {n:?}"),
+            Self::BackendNotFound => write!(f, "hostnamectl not found"),
+            Self::BackendFailed { stderr } => write!(f, "hostnamectl failed: {}", stderr.trim()),
         }
     }
 }
 
-impl std::error::Error for HostnameConfigurationError {}
+impl std::error::Error for HostError {}
 
-pub struct HostnameConfiguration {
-    pub name: String,
-    configurations: BTreeMap<String, Configuration>,
-    events: BTreeMap<String, Event>,
+impl From<std::io::Error> for HostError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
 }
 
-impl HostnameConfiguration {
-    pub fn new(name: impl Into<String>) -> Self {
+/// Validate a hostname per RFC 1123 label rules (single label or
+/// dotted FQDN — each label checked).
+pub fn validate_hostname(name: &str) -> Result<(), HostError> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 253 {
+        return Err(HostError::InvalidHostname(name.to_string()));
+    }
+    for label in name.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return Err(HostError::InvalidHostname(name.to_string()));
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err(HostError::InvalidHostname(name.to_string()));
+        }
+        if !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(HostError::InvalidHostname(name.to_string()));
+        }
+        // RFC 1123 allows all-numeric labels except a fully numeric TLD
+        // is fine; disallow names that are entirely numeric+dots? Keep
+        // permissive: labels may be numeric.
+    }
+    Ok(())
+}
+
+/// Hostname configuration backend.
+pub struct Hostname {
+    file: PathBuf,
+    ctl: PathBuf,
+}
+
+impl Hostname {
+    pub fn new() -> Self {
         Self {
-            name: name.into(),
-            configurations: BTreeMap::new(),
-            events: BTreeMap::new(),
+            file: std::env::var_os("SIGMAOS_HOSTNAME_FILE")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/etc/hostname")),
+            ctl: std::env::var_os("SIGMAOS_HOSTNAMECTL")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("hostnamectl")),
         }
     }
 
-    pub fn add_configuration(
-        &mut self,
-        item: Configuration,
-    ) -> Result<(), HostnameConfigurationError> {
-        if item.name.trim().is_empty() {
-            return Err(HostnameConfigurationError::EmptyConfigurationName);
-        }
-        let id = item.id.clone();
-        if self.configurations.contains_key(&id) {
-            return Err(HostnameConfigurationError::DuplicateConfiguration(
-                id.clone(),
-            ));
-        }
-        self.configurations.insert(id, item);
+    /// Static hostname from the hostname file.
+    pub fn static_hostname(&self) -> Result<String, HostError> {
+        let text = std::fs::read_to_string(&self.file)?;
+        Ok(text.lines().next().unwrap_or("").trim().to_string())
+    }
+
+    /// Write the static hostname file (validated, single line + \n).
+    pub fn set_static(&self, name: &str) -> Result<(), HostError> {
+        validate_hostname(name)?;
+        std::fs::write(&self.file, format!("{name}\n"))?;
         Ok(())
     }
 
-    pub fn configuration_count(&self) -> usize {
-        self.configurations.len()
-    }
-
-    pub fn get_configuration(&self, id: &str) -> Option<&Configuration> {
-        self.configurations.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), HostnameConfigurationError> {
-        if event.subject.trim().is_empty() {
-            return Err(HostnameConfigurationError::EmptyEventSubject);
+    fn ctl_run(&self, args: &[&str]) -> Result<String, HostError> {
+        let out = Command::new(&self.ctl)
+            .args(args)
+            .output()
+            .map_err(|_| HostError::BackendNotFound)?;
+        if !out.status.success() {
+            return Err(HostError::BackendFailed {
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            });
         }
-        self.events.insert(event.id.clone(), event);
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Pretty hostname (`hostnamectl --pretty`). Empty when unset.
+    pub fn pretty(&self) -> Result<String, HostError> {
+        let out = self.ctl_run(&["hostname", "--pretty"])?;
+        Ok(out.trim().to_string())
+    }
+
+    /// Transient (kernel) hostname from `/proc/sys/kernel/hostname`.
+    pub fn transient(&self) -> Result<String, HostError> {
+        let text = std::fs::read_to_string("/proc/sys/kernel/hostname")?;
+        Ok(text.trim().to_string())
+    }
+
+    /// Set transient hostname (until reboot) via the `hostname`
+    /// binary. Requires privilege; validated first.
+    pub fn set_transient(&self, name: &str) -> Result<(), HostError> {
+        validate_hostname(name)?;
+        let out = Command::new("hostname")
+            .arg(name)
+            .output()
+            .map_err(|_| HostError::BackendNotFound)?;
+        if !out.status.success() {
+            return Err(HostError::BackendFailed {
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            });
+        }
         Ok(())
     }
 
-    pub fn event_count(&self) -> usize {
-        self.events.len()
+    /// Set static hostname only (file write, no kernel change).
+    /// Alias of [`Self::set_static`] for API symmetry with
+    /// [`Self::set_pretty`].
+    pub fn set_static_hostname(&self, name: &str) -> Result<(), HostError> {
+        self.set_static(name)
     }
 
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn configurations(&self) -> impl Iterator<Item = &Configuration> {
-        self.configurations.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
+    /// Set pretty hostname: `hostnamectl hostname --pretty NAME`.
+    pub fn set_pretty(&self, name: &str) -> Result<(), HostError> {
+        if name.len() > 256 {
+            return Err(HostError::InvalidHostname(name.to_string()));
+        }
+        self.ctl_run(&["hostname", "--pretty", name])?;
+        Ok(())
     }
 
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.configurations.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
+    /// Set both static (file) and transient (kernel) hostname —
+    /// equivalent of `hostnamectl hostname NAME`.
+    pub fn set(&self, name: &str) -> Result<(), HostError> {
+        validate_hostname(name)?;
+        self.set_static(name)?;
+        self.ctl_run(&["hostname", name])?;
+        Ok(())
     }
+}
 
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, HostnameConfigurationError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(HostnameConfigurationError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || HostnameConfigurationError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_configuration(Configuration {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
-            }
-        }
-        Ok(store)
+impl Default for Hostname {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -185,67 +170,33 @@ impl HostnameConfiguration {
 mod tests {
     use super::*;
 
-    fn sample_configuration(id: &str, name: &str) -> Configuration {
-        Configuration {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn test_validate_ok() {
+        assert!(validate_hostname("my-host").is_ok());
+        assert!(validate_hostname("host.example.com").is_ok());
+        assert!(validate_hostname("a1-b2").is_ok());
     }
 
     #[test]
-    fn test_create() {
-        let m = HostnameConfiguration::new("HostnameConfiguration");
-        assert_eq!(m.name, "HostnameConfiguration");
-        assert_eq!(m.configuration_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn test_validate_bad() {
+        assert!(validate_hostname("").is_err());
+        assert!(validate_hostname("-bad").is_err());
+        assert!(validate_hostname("bad-").is_err());
+        assert!(validate_hostname("bad_name").is_err());
+        assert!(validate_hostname("bad name").is_err());
+        assert!(validate_hostname(&"a".repeat(64)).is_err());
     }
 
     #[test]
-    fn test_add_configuration() {
-        let mut m = HostnameConfiguration::new("HostnameConfiguration");
-        m.add_configuration(sample_configuration("a1", "Alpha"))
-            .unwrap();
-        assert_eq!(m.configuration_count(), 1);
-        assert!(m.get_configuration("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = HostnameConfiguration::new("HostnameConfiguration");
-        assert!(m
-            .add_configuration(sample_configuration("x", "   "))
-            .is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = HostnameConfiguration::new("HostnameConfiguration");
-        m.add_configuration(sample_configuration("x", "One"))
-            .unwrap();
-        assert!(m
-            .add_configuration(sample_configuration("x", "Two"))
-            .is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = HostnameConfiguration::new("HostnameConfiguration");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn test_static_file_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("sigmaos-host-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("hostname");
+        std::env::set_var("SIGMAOS_HOSTNAME_FILE", &f);
+        let h = Hostname::new();
+        h.set_static("test-host").unwrap();
+        assert_eq!(h.static_hostname().unwrap(), "test-host");
+        std::env::remove_var("SIGMAOS_HOSTNAME_FILE");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
