@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-hostname-configuration — hostname CLI.
 //!
 //! Commands:
