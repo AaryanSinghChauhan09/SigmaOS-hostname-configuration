@@ -20,24 +20,29 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-hostname-configuration <command>\n\
+const USAGE: &str = "usage: sigmaos-hostname-configuration <command>\n\
          \n\
          commands:\n\
          \x20 get\n\
          \x20 set NAME            static + transient\n\
          \x20 static NAME         /etc/hostname only\n\
          \x20 pretty NAME         pretty hostname\n\
-         \x20 transient NAME      kernel hostname (until reboot)"
-    );
+         \x20 transient NAME      kernel hostname (until reboot)";
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
-        usage();
+        help();
     }
     let h = Hostname::new();
     match args[0].as_str() {
