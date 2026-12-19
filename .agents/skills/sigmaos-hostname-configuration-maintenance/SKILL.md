@@ -1,6 +1,6 @@
 ---
 name: sigmaos-hostname-configuration-maintenance
-description: Maintain SigmaOS-hostname-configuration (system): Hostname Configuration
+description: "Maintain SigmaOS-hostname-configuration (system): Hostname Configuration"
 ---
 
 # SigmaOS-hostname-configuration Maintenance & Parity Skill
