@@ -7,7 +7,7 @@ description = "Hostname Configuration"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-hostname-configuration"]
 depends_on = []
 
 [maturity]
