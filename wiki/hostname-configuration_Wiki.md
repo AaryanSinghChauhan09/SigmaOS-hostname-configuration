@@ -1,6 +1,6 @@
 # SigmaOS-hostname-configuration Component Wiki
 
-Hostname Configuration
+Real hostname management.
 
 ## Component contract
 

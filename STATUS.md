@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Hostname Configuration
+- **Description:** Real hostname management.
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-hostname-configuration` · Version `0.1.0` · Kind `installer` · Category `Installer`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No

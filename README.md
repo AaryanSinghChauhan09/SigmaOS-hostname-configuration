@@ -1,6 +1,6 @@
 # SigmaOS-hostname-configuration
 
-- **Description:** Hostname Configuration
+- **Description:** Real hostname management.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~307 non-empty LOC
 - **Tests:** `tests/` present

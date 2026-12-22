@@ -1,10 +1,10 @@
 # SigmaOS-hostname-configuration
 
-Hostname Configuration
+Real hostname management.
 
 ## Overview
 
-`SigmaOS-hostname-configuration` — Hostname Configuration. It follows the fleet-wide
+`SigmaOS-hostname-configuration` — Real hostname management.. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
