@@ -4,7 +4,7 @@ Hostname Configuration
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-hostname-configuration`
 - **Maturity:** Implemented
 - **Language:** rust
 
